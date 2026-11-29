@@ -1,0 +1,70 @@
+name: Android release feed
+
+# Every day: builds the feed from OSV and CISA's data and publishes it at
+# https://sprong-io.github.io/SprongApp/android/release-feed.json, where Sprong for Android reads it.
+
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [make-release-feed.py, .github/workflows/feed.yml]
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Make the feed
+        # Stops without publishing if OSV's or CISA's data looks wrong, so yesterday's feed stays up.
+        run: python3 make-release-feed.py --out "$RUNNER_TEMP/release-feed.json"
+      - name: Keep a copy in the repository when it changes
+        # A record of what the feed said and when. It also counts as activity, which stops GitHub
+        # switching off this daily schedule, as it does after 60 quiet days in a public repository.
+        run: |
+          mkdir -p SprongApp/android
+          kept=SprongApp/android/release-feed.json
+          if [ -f "$kept" ] && python3 - "$RUNNER_TEMP/release-feed.json" "$kept" <<'PY'
+          import json, sys
+          new, old = (json.load(open(p)) for p in sys.argv[1:])
+          new.pop("generated", None)
+          old.pop("generated", None)
+          sys.exit(0 if new == old else 1)
+          PY
+          then
+            echo "No change since the last copy"
+          else
+            cp "$RUNNER_TEMP/release-feed.json" "$kept"
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add "$kept"
+            git commit -m "Android release feed, $(date -u +%Y-%m-%d)"
+            git push
+          fi
+          mkdir -p "$RUNNER_TEMP/site/SprongApp/android"
+          cp "$RUNNER_TEMP/release-feed.json" "$RUNNER_TEMP/site/SprongApp/android/release-feed.json"
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: ${{ runner.temp }}/site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}SprongApp/android/release-feed.json
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
